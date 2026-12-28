@@ -71,6 +71,7 @@ static void publish_depth(rclcpp::Node &node)
     auto last_depth = std::chrono::steady_clock::now();
     while (rclcpp::ok()) {
         executor.spin_some();
+        const auto start = std::chrono::steady_clock::now();
         ScFrameReady ready{};
         const auto status = scGetFrameReady(camera.handle, 1200, &ready);
         if (!rclcpp::ok()) break;
@@ -82,6 +83,7 @@ static void publish_depth(rclcpp::Node &node)
         }
         ScFrame frame{};
         check(scGetFrame(camera.handle, SC_DEPTH_FRAME, &frame), "scGetFrame");
+        const auto acquired = std::chrono::steady_clock::now();
         msg.header.stamp = node.now();
         const size_t n = static_cast<size_t>(frame.width) * frame.height;
         if (!frame.pFrameData || !frame.width || frame.height < 2 ||
@@ -107,8 +109,15 @@ static void publish_depth(rclcpp::Node &node)
                 p = {invalid, invalid, invalid};
         }
         std::memcpy(msg.data.data(), points.data(), msg.data.size());
+        const auto previous = last_depth;
         last_depth = std::chrono::steady_clock::now();
         if (rclcpp::ok()) pub->publish(msg);
+        using Millis = std::chrono::duration<double, std::milli>;
+        RCLCPP_INFO_THROTTLE(node.get_logger(), *node.get_clock(), 2000,
+            "Scepter ms interval=%.2f wait=%.2f convert=%.2f publish=%.2f",
+            Millis(last_depth - previous).count(),
+            Millis(acquired - start).count(), Millis(last_depth - acquired).count(),
+            Millis(std::chrono::steady_clock::now() - last_depth).count());
     }
 }
 

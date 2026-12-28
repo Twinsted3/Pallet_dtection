@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>栈板检测 · 实时调参</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#182f40;font:15px/1.5 system-ui,"Microsoft Yahei",sans-serif;--green:#087964}
+header{background:#132c3b;color:white}header>div,main{max-width:1100px;margin:auto;padding:20px 26px}
+header>div,.bar,.row,.buttons,nav button{display:flex;align-items:center;gap:12px}
+h1,h2,p{margin:0}h1{font-size:21px;letter-spacing:1px}h2{font-size:19px}
+#target,small,code{font:13px monospace;color:#5f7381}#target{color:#b9d1dc}
+#connection{margin-left:auto;color:#ffca88}#connection.ok{color:#79e6c6}
+main{display:grid;grid-template-columns:200px 1fr;gap:22px}
+button,input,select{font:inherit;accent-color:var(--green)}button,select,input[type=number]{background:white;border:1px solid #cdd9df;border-radius:7px;padding:8px 12px;color:inherit}
+button{cursor:pointer}button:hover{border-color:var(--green)}button:disabled{opacity:.45;cursor:default}
+nav button{width:100%;justify-content:space-between;margin-bottom:5px;background:transparent;border-color:transparent}
+nav button.active{color:#066753;background:#dcefe9;font-weight:650}
+aside p,.hint{font-size:13px;color:#516c79;line-height:1.7}aside p{padding:16px 10px}
+section{min-width:0;background:white;border:1px solid #dce4e8;border-radius:13px;padding:20px 24px}
+.bar{justify-content:space-between;flex-wrap:wrap}.hint{margin:8px 0 14px}
+.row{min-height:67px;border-top:1px solid #e8edf0;padding:9px 0;display:grid;grid-template-columns: minmax(200px,1.1fr) 1.3fr 114px}
+.row small{display:block;margin-top:3px}.row.dirty small{color:#a95500;font-weight:bold}
+input[type=range]{width:100%;margin:0}input[type=number]{width:100%;font-variant-numeric:tabular-nums}
+select{grid-column:2/4;width:100%}.switch{grid-column:3;justify-self:end;display:flex;align-items:center;gap:8px}
+input[type=checkbox]{width:18px;height:18px}
+footer{position:sticky;bottom:0;background:white;border-top:1px solid #dce4e8;padding:12px 0 0}
+.buttons{flex-wrap:wrap;gap:8px}#apply{background:var(--green);color:white;border-color:transparent;margin-left:auto}
+#status{font-size:13px;color:var(--green);padding:6px 0 10px}#status.error{color:#ab4017}
+@media(max-width:820px){main{display:block;padding:10px}nav{display:flex;overflow:auto}nav button{white-space:nowrap;width:auto}aside p,#target{display:none}section{padding:15px}.row{grid-template-columns:1fr 102px;gap:6px}.row>label:first-child{grid-column:1/-1}.switch{grid-column:2}select{grid-column:1/-1}header>div{padding:15px}h1{font-size:17px}}
+</style>
+<header><div><h1>栈板检测 · 实时调参</h1><code id="target"></code><span id="connection">● 正在连接</span></div></header>
+<main>
+<aside><nav></nav><p>滑条可快速调整，输入框可精确设值。回车或移开焦点提交输入。<br><br>关闭实时应用后，可跨分组编辑，再一次提交。<br><br>修改仅在当前节点运行期间生效。导出 YAML 可保留已生效的参数。</p></aside>
+<section>
+<div class="bar"><h2></h2><label class="bar"><input id="live" type="checkbox" checked>实时应用</label></div>
+<p class="hint"></p>
+<div id="rows"></div>
+<footer>
+<div id="status" role="status">正在读取检测器参数…</div>
+<div class="buttons"><button id="discard">撤销待提交</button><button id="restore">恢复初始值</button><button id="save">导出 YAML</button><button id="apply">应用修改</button></div>
+</footer>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+const hints=[
+ '算法 0、1 取低分，其他算法取高分。手动尺度仅在手动模式生效。滑条提供常用范围，输入框可超出滑条范围。',
+ '坐标以相机为基准，各轴下限须小于上限。降采样也会改变模板在图像中的尺寸。',
+ '开启区域分割后，下方参数才影响识别。增大邻居数会增加计算量。',
+ '匹配窗口需要检测机桌面环境及两个显示开关。参考位姿仅用于参考话题。',
+ '当前检测器保存这 6 个参数，但法线算法未使用它们。调整后不会改变识别结果。'
+];
+const methods=['SQDIFF','SQDIFF_NORMED','CCORR','CCORR_NORMED','CCOEFF','CCOEFF_NORMED'];
+let initial=null,actual={},draft={},controls={},busy=false,online=false,due=0,blocked=false;
+function note(text,error=false){$('#status').textContent=text;$('#status').className=error?'error':''}
+async function api(path,body){
+ const res=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});
+ const data=await res.json();
+ if(!res.ok)throw Object.assign(new Error(data.error),{status:res.status});
+ return data;
+}
+function display(){
+ const n=Object.keys(draft).length;
+ $('#connection').textContent=online?'● 已连接':'● 等待节点';
+ $('#connection').className=online?'ok':'';
+ $('#apply').disabled=!online||!n||busy;
+ $('#apply').textContent=n?'应用修改 ('+n+')':'应用修改';
+ $('#discard').disabled=!n||busy;
+ $('#restore').disabled=$('#save').disabled=!online||busy;
+ for(const [key,{row,input,slider,flag}] of Object.entries(controls)){
+  const value=draft[key]??actual[key];
+  row.classList.toggle('dirty',key in draft);
+  input.disabled=!online;
+  if(slider)slider.disabled=!online;
+  if(value===undefined)continue;
+  if(flag){input.checked=value;flag.textContent=value?'开':'关'}
+  else if(document.activeElement!==input || input.tagName==='SELECT')input.value=value;
+  if(slider&&document.activeElement!==slider)slider.value=value;
+  row.title='节点当前值 '+actual[key];
+ }
+}
+function edit(key,v){
+ if(!online)return;
+ draft[key]=v;
+ blocked=false;due=Date.now()+260;
+ note($('#live').checked?'等待提交…':'有未提交的修改');
+ display();
+}
+function build(schema){
+ $('#target').textContent=schema.target;
+ Object.entries(schema.groups).forEach(([title,group],index)=>{
+  const button=document.createElement('button'),panel=document.createElement('div');
+  button.innerHTML=title+'<small>'+Object.keys(group).length+'</small>';
+  $('nav').append(button);$('#rows').append(panel);panel.hidden=true;
+  button.onclick=()=>{
+   document.querySelectorAll('#rows>div').forEach(p=>p.hidden=p!==panel);
+   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===button));
+   $('h2').textContent=title;$('.hint').textContent=hints[index];
+  };
+  for(const [key,[title,min,max,step]] of Object.entries(group)){
+   const row=document.createElement('div');row.className='row';panel.append(row);
+   const label='<label for="'+key+'">'+title+'<small>'+key+'</small></label>';
+   if(step===undefined)row.innerHTML=label+'<label class="switch"><span></span><input type="checkbox"></label>';
+   else if(key==='match_method')row.innerHTML=label+'<select>'+methods.map((m,i)=>'<option value="'+i+'">'+i+' · '+m+'</option>').join('')+'</select>';
+   else row.innerHTML=label+'<input type="range" aria-label="'+title+'" min="'+min+'" max="'+max+'" step="'+step+'"><input type="number" step="any">';
+   const slider=row.querySelector('[type=range]'),input=row.querySelector('input:not([type=range]),select'),flag=row.querySelector('span');
+   input.id=key;controls[key]={row,input,slider,flag};
+   if(slider)slider.oninput=()=>{input.value=slider.value;edit(key,+slider.value)};
+   input.onchange=()=>{
+    if(flag)return edit(key,input.checked);
+    const v=Number(input.value);
+    if(input.value===''||!Number.isFinite(v)||(schema.integers.includes(key)&&!Number.isInteger(v))){
+     input.value=draft[key]??actual[key];note(key+' 请输入有效的'+(schema.integers.includes(key)?'整数':'数字'),true);return;
+    }
+    edit(key,v);
+   };
+   input.onkeydown=e=>{if(e.key==='Enter')input.blur()};
+   input.onblur=()=>setTimeout(display,0);
+  }
+  if(index===0)button.click();
+ });
+ display();
+}
+let nextRead=0;
+async function sync(send=false){
+ if(busy)return;
+ const changes=send?{...draft}:null;
+ if(send&&!Object.keys(changes).length)return;
+ busy=true;display();
+ try{
+  const data=await api('/state',changes);
+  actual=data.values;
+  if(!initial)initial={...actual};
+  if(!online)note(blocked?'已重新连接，请核对待提交值后手动应用':'已读回检测器参数');
+  online=true;
+  if(send){
+   for(const [k,v] of Object.entries(changes))if(draft[k]===v&&actual[k]===v)delete draft[k];
+   const mismatch=Object.keys(changes).some(k=>actual[k]!==changes[k]);
+   blocked=mismatch;
+   note(mismatch?'读回值不一致，请检查节点参数':'已生效 · '+Object.keys(changes).length+' 项 · '+new Date().toLocaleTimeString(),mismatch);
+  }
+ }catch(e){
+  blocked=true;online=e.status===400;
+  note(e.message+(online?' · 请修改后重新提交':''),true);
+ }finally{busy=false;nextRead=Date.now()+1500;display()}
+}
+$('#apply').onclick=()=>sync(true);
+$('#discard').onclick=()=>{draft={};blocked=false;display();note('已清空待提交修改')};
+$('#restore').onclick=()=>{
+ if(!confirm('将全部参数恢复到面板首次连接时的值，并清空未提交修改？'))return;
+ draft={...initial};sync(true);
+};
+$('#save').onclick=async()=>{
+ try{
+  const res=await fetch('/params.yaml');
+  if(!res.ok)throw new Error((await res.json()).error);
+  const a=document.createElement('a');a.href=URL.createObjectURL(await res.blob());a.download='pallet_site.yaml';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ }catch(e){note(e.message,true)}
+};
+api('/schema').then(schema=>{
+ build(schema);sync();
+ setInterval(()=>{
+  if(busy)return;
+  if(online&&!blocked&&$('#live').checked&&Object.keys(draft).length&&Date.now()>=due)sync(true);
+  else if(Date.now()>=nextRead)sync();
+ },100);
+}).catch(e=>note(e.message,true));
+</script>
+</html>

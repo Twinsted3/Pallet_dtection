@@ -1,4 +1,5 @@
 """XYZ conversion preserving row order, invalid pixels, timestamps and frame IDs."""
+from array import array
 import numpy as np
 from sensor_msgs.msg import PointCloud2, PointField
 
@@ -37,12 +38,14 @@ def xyz_cloud(points, header, width=None, height=None):
         height, width = points.shape[:2] if points.ndim == 3 else (1, len(points))
     if height is None or points.size != width * height * 3:
         raise ValueError('Point count does not match requested dimensions')
+    data = array('B')
+    data.frombytes(memoryview(np.ascontiguousarray(points)).cast('B') if points.size else b'')
     return PointCloud2(
         header=header, height=height, width=width,
         fields=[PointField(name=name, offset=i * 4, datatype=PointField.FLOAT32, count=1)
                 for i, name in enumerate(('x', 'y', 'z'))],
         is_bigendian=False, point_step=12, row_step=width * 12,
-        data=np.ascontiguousarray(points).tobytes(),
+        data=data,
         is_dense=bool(np.isfinite(points).all()))
 
 

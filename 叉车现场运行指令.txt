@@ -2,12 +2,12 @@
 
 一、服务器首次部署
 
-将 Detection_Jazzy_Scepter.tar.gz 上传到 /home/amr。压缩包只包含源码、配置、模板、SDK 和本指令。
+将 Detection_Jazzy_Scepter_panel.tar.gz 上传到 /home/amr。压缩包只包含源码、配置、模板、SDK 和本指令。
 解压后工作空间为 /home/amr/Detection。若已有同名目录，先另行备份以免覆盖文件。
 服务器应已安装 ROS 2 Jazzy、ros-dev-tools 并初始化 rosdep。使用 Bash 新终端。
 
 cd /home/amr
-tar -xzf Detection_Jazzy_Scepter.tar.gz
+tar -xzf Detection_Jazzy_Scepter_panel.tar.gz
 cd /home/amr/Detection
 source /opt/ros/jazzy/setup.bash
 rosdep update --rosdistro jazzy
@@ -15,7 +15,7 @@ rosdep install --from-paths multi_pallet_detection --ignore-src --rosdistro jazz
 colcon build --packages-select multi_pallet_detection --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 只需在服务器本地编译。请勿复制虚拟机的 build、install、log。无需另装 ScepterROS 或复制录包。
-压缩包内有厂商 x86_64 和 aarch64 两套 Linux 库，CMake 根据服务器架构选择。本次仅在 x86_64 验证。
+压缩包内有厂商 x86_64 和 aarch64 两套 Linux 库，CMake 根据服务器架构选择。本优化版尚未在 ROS 2 环境做完整编译及现场验证。
 
 二、日常运行，内置采集和识别一起启动
 
@@ -90,3 +90,32 @@ ros2 launch multi_pallet_detection scepter_live.launch.py source:=external width
 原始位姿是相机坐标系下的结果。算法保留原有 Z 方向加 0.5 米的偏移，未标定到叉车车体或货叉坐标系。
 Kalman 在丢失匹配后可能输出预测值。/pd_pallet_pose_gt 是配置参考值，不是现场测量结果。
 本程序只做识别，不发运动指令。完成外参、偏移、时效和失效保护验证前，不要据此自动行驶或进叉。
+
+七、优化版测速
+
+建议解压到独立目录，避免覆盖旧版。在工作空间根目录按第一节编译后执行以下命令。
+source install/setup.bash
+colcon test --packages-select multi_pallet_detection
+colcon test-result --verbose
+python3 multi_pallet_detection/test/smoke_pipeline.py --scepter
+python3 multi_pallet_detection/test/smoke_pipeline.py --scepter --real-profile
+
+冒烟测试使用合成输入，结束后按第二节启动实机。先关闭 RViz 和额外点云订阅，调试点云按需生成。
+每隔约 2 秒打印一帧数据，单位 ms。interval 是相邻帧间隔，首帧不计。各项为单帧抽样。
+Scepter 的 wait 是本轮等帧取帧时间，convert 含 SDK 转换和单位转换，publish 是发布调用耗时。
+检测器 filter 是采样裁剪，floor 是平面剔除，segment 含法线、分簇和掩码生成，match 含开运算和模板匹配。
+total 是回调内总时间，包含调试输出，不包含回调前传输等待。跳过的阶段计 0。应在有目标时测速。
+sampled 为降采样后的像素数，zero 是全零数，invalid 是其余非有限或非正深度数。
+roi 为裁剪后有效点数，remaining 为去地面后点数。内置 SDK 把无效点转为 NaN，计入 invalid。
+若检测 interval 很大而 total 小，对照相机 interval 排查采集或传输。原始位姿仅匹配成功时发布，频率可能更低。
+
+若 standard 的 segment 耗时突出，可在另一已加载环境的终端单独对比分割开关，保持原裁剪范围和模板尺度。
+ros2 param set /pallet_detection active_segment false
+ros2 param set /pallet_detection active_segment true
+两条命令之间先采集足够帧。关闭后所有去地面后的有效点都参加匹配，需比较误检、漏检和位姿偏差。
+若切换 profile:=real，还会改变距离范围、降采样和匹配阈值。比较时应记录这些差异。
+
+八、实时调参面板
+
+另开终端加载 ROS 和工作空间环境，运行 ros2 run multi_pallet_detection pallet_panel.py
+浏览器访问 http://127.0.0.1:8765 。远程访问、参数导出及操作说明见 PANEL.md。

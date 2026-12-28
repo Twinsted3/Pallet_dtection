@@ -140,6 +140,8 @@ def main():
             assert organized.header == header and (organized.width, organized.height) == (800, 600)
             np.testing.assert_equal(xyz_array(organized), zeros*0.001)
             assert received['/pd_filtered_pointcloud'].header == header
+            for topic in ('/pd_filtered_pointcloud', '/pd_ground_filtered_pointcloud'):
+                assert np.isnan(xyz_array(received[topic])).all(), topic
             print('PASS: 480000 points, NaN/zero preservation, exact stamp/frame, no-target path', flush=True)
 
             # Deliberately bad frame must be dropped, without killing subsequent processing.
