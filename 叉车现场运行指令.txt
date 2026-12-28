@@ -1,0 +1,92 @@
+叉车现场栈板识别（Ubuntu 24.04，ROS 2 Jazzy）
+
+一、服务器首次部署
+
+将 Detection_Jazzy_Scepter.tar.gz 上传到 /home/amr。压缩包只包含源码、配置、模板、SDK 和本指令。
+解压后工作空间为 /home/amr/Detection。若已有同名目录，先另行备份以免覆盖文件。
+服务器应已安装 ROS 2 Jazzy、ros-dev-tools 并初始化 rosdep。使用 Bash 新终端。
+
+cd /home/amr
+tar -xzf Detection_Jazzy_Scepter.tar.gz
+cd /home/amr/Detection
+source /opt/ros/jazzy/setup.bash
+rosdep update --rosdistro jazzy
+rosdep install --from-paths multi_pallet_detection --ignore-src --rosdistro jazzy -y
+colcon build --packages-select multi_pallet_detection --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+只需在服务器本地编译。请勿复制虚拟机的 build、install、log。无需另装 ScepterROS 或复制录包。
+压缩包内有厂商 x86_64 和 aarch64 两套 Linux 库，CMake 根据服务器架构选择。本次仅在 x86_64 验证。
+
+二、日常运行，内置采集和识别一起启动
+
+叉车先停稳，禁用自动行驶和举升。确认相机已供电、服务器网口与相机处于可通信网段。
+先关闭占用这台相机的其他程序。只运行一种采集方式，不要同时启动回放或另一组识别节点。
+默认无图形窗口，可在 SSH 终端运行。只接一台相机时使用以下命令。
+
+cd /home/amr/Detection
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch multi_pallet_detection scepter_live.launch.py
+
+已知相机 IP 时建议指定。若发现多台相机，程序会退出以避免选错。将下行的示例 IP 换成现场相机 IP。
+ros2 launch multi_pallet_detection scepter_live.launch.py camera_ip:=192.168.1.100
+
+服务器有图形桌面时，可改用以下命令打开 RViz2 和模板匹配窗口。
+ros2 launch multi_pallet_detection scepter_live.launch.py rviz:=true opencv_show:=true
+
+看到 Scepter depth ... organized XYZ in metres 表示已读取深度帧。看到 Pallet detector ready 仅表示识别节点已启动。
+Ctrl+C 结束，释放相机。内置采集连续 5 秒左右收不到深度帧时会报错退出，恢复连接后重新启动。
+
+三、在另一个终端检查实时输出
+
+source /opt/ros/jazzy/setup.bash
+source /home/amr/Detection/install/setup.bash
+
+以下命令按需逐条执行。持续运行的命令用 Ctrl+C 结束，再执行下一条。
+查看一帧点云的时间戳、坐标系、宽高和字段，不打印大块二进制数据。
+ros2 topic echo /Scepter/depth/points --once --no-arr --qos-reliability best_effort
+
+查看相机点云频率和识别处理频率。
+ros2 topic hz /Scepter/depth/points
+ros2 topic hz /pd_ground_filtered_pointcloud
+
+查看原始识别位姿和 Kalman 滤波位姿。
+ros2 topic echo /pd_pallet_pose
+ros2 topic echo /pd_pallet_pose_kalman
+
+四、输入与识别参数
+
+内置采集直接调用厂商 SDK，将深度帧转换成保留行列的 XYZ 米制点云，保留无效像素位置。
+点云话题为 /Scepter/depth/points，坐标系为 Scepter_points_frame。系统时间戳为服务器收到深度帧时的时间。
+检测器直接订阅这个话题，不经过录包的毫米转换和重排节点，不使用 /clock，不需要 ros2 bag play。
+默认使用已跑通的 config/pallet_detection.yaml，Z 范围 0.5 至 3.5 米，Y 范围 0.25 至 0.55 米，启用分簇。
+若现场安装姿态和目标距离适合原有近距离参数，可切换 config/pallet_detection_real.yaml。
+ros2 launch multi_pallet_detection scepter_live.launch.py profile:=real
+该配置 Z 范围 0.2 至 1.7 米，Y 范围 0 至 2.7 米，降采样倍数 2，关闭分簇，匹配阈值 0.9。
+该模式没有 /pd_pallet_rgb_pointcloud 输出是预期行为。两套参数都使用实时点云和系统时间。
+现场若需修改参数，先复制一份配置到工作空间，编辑后用 params_file 指向该文件，例如
+cp multi_pallet_detection/config/pallet_detection.yaml /home/amr/Detection/site.yaml
+ros2 launch multi_pallet_detection scepter_live.launch.py params_file:=/home/amr/Detection/site.yaml
+
+五、现场已有外部厂商驱动时
+
+如果服务器已运行原厂单相机 ScepterROS 并发布 /Scepter/depth/points，跳过第二节，直接在新终端执行以下命令。
+外部驱动应启用 DepthCloudPointFlag，发布米制 XYZ 或 XYZRGB，保留所有像素的行优先顺序。
+按实际深度分辨率设置 width 和 height，以下为 800×600 示例。外部模式只重排，不再缩放。
+
+cd /home/amr/Detection
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch multi_pallet_detection scepter_live.launch.py source:=external width:=800 height:=600
+
+此模式检测器订阅重排后的 /camera/depth/color/points。可用第三节指令检查输入和位姿。
+外部驱动停止时，识别节点会等待新帧。无新数据时不要使用上一次的位姿。
+
+六、现场判断
+
+发现不到相机时，检查供电、网卡地址、相机 IP、是否有其他程序占用。多台相机请指定 camera_ip。
+有点云但没有位姿时，先检查 /pd_filtered_pointcloud 和 /pd_ground_filtered_pointcloud，再检查模板匹配分数、裁剪范围和安装角度。
+识别节点只取最新待处理帧，输出频率可低于输入频率。先测量时间戳延迟、静态误差和丢失目标后的表现。
+原始位姿是相机坐标系下的结果。算法保留原有 Z 方向加 0.5 米的偏移，未标定到叉车车体或货叉坐标系。
+Kalman 在丢失匹配后可能输出预测值。/pd_pallet_pose_gt 是配置参考值，不是现场测量结果。
+本程序只做识别，不发运动指令。完成外参、偏移、时效和失效保护验证前，不要据此自动行驶或进叉。

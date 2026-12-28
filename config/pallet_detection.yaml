@@ -1,0 +1,40 @@
+# Migrated from the original ROS1 launch use_simulation=true profile.
+pallet_detection:
+  ros__parameters:
+    min_x_cutoff: -1.05
+    max_x_cutoff: 0.95
+    min_y_cutoff: 0.25
+    max_y_cutoff: 0.55
+    min_z_cutoff: 0.5
+    max_z_cutoff: 3.5
+    downsample_scale: 1
+    active_remove_floor: true
+    floor_distance_thresh: 0.06
+    active_segment: true
+    opencv_show: true
+    min_cluster_size: 300
+    max_cluster_size: 100000
+    neighbor_number: 30
+    curvature_thres: 2.0
+    smooth_thresh: 8.0
+    k_search: 380
+    normal_estimation_method: 2
+    border_policy_ignore: false
+    publish_normal: true
+    normal_smoothing_size: 30.0
+    max_depth_change_factor: 0.1
+    depth_dependent_smoothing: true
+    match_method: 3
+    template_matching_show: true
+    scale_par: 1.0
+    min_scale: 3.0
+    max_scale: 6.0
+    manual_scale: false
+    thres: 0.5
+    change_thres: 0.05
+    scale_change_rate_: 0.02
+    process_noise: 0.001
+    measure_noise: 0.02
+    pallet_gt_x: 3.349188
+    pallet_gt_y: -0.270627
+    pallet_gt_yaw: -0.270627

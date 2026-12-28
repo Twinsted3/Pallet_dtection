@@ -1,0 +1,6 @@
+# 800x600 XYZ clouds are 5.76 MB; PCL output can exceed 7 MB.
+# Respect explicit user transport profiles.
+if [ -z "${FASTDDS_DEFAULT_PROFILES_FILE:-}" ] && [ -z "${FASTRTPS_DEFAULT_PROFILES_FILE:-}" ]; then
+  # Jazzy ships Fast DDS 2.x, which reads the FASTRTPS variable.
+  export FASTRTPS_DEFAULT_PROFILES_FILE="@CMAKE_INSTALL_PREFIX@/share/multi_pallet_detection/config/fastdds.xml"
+fi
