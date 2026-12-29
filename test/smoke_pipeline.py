@@ -3,6 +3,7 @@
 import os
 os.environ.setdefault('ROS_DOMAIN_ID', '87')
 os.environ.setdefault('ROS_LOG_DIR', '/tmp/pallet_ros2_smoke_logs')
+from array import array
 import argparse
 import signal
 import subprocess
@@ -17,7 +18,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rcl_interfaces.srv import SetParametersAtomically, GetParameters
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import PointCloud2, PointField
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseArray, PoseStamped, PoseWithCovarianceStamped
 from std_msgs.msg import Header
 from ament_index_python.packages import get_package_share_directory
 import sys
@@ -29,16 +30,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--real-profile', action='store_true')
     parser.add_argument('--scepter', action='store_true', help='Publish live flat XYZRGB in metres without /clock')
+    parser.add_argument('--m120', action='store_true', help='Test metric front faces with external Scepter input')
     args = parser.parse_args()
+    if args.m120:
+        args.scepter = True
+
     if args.scepter:
         launch = ['scepter_live.launch.py', 'source:=external',
-                  'profile:=' + ('real' if args.real_profile else 'standard')]
+                  'profile:=' + ('m120' if args.m120 else 'real' if args.real_profile else 'standard')]
         raw_topic, frame_id = '/Scepter/depth/points', 'Scepter_points_frame'
     else:
         launch = ['detection_pipeline.launch.py', 'opencv_show:=false', 'use_sim_time:=true',
                   'use_simulation:=' + ('false' if args.real_profile else 'true')]
         raw_topic, frame_id = '/camera3D/point_cloud', 'depth_camera_frame'
     log_path = Path('/tmp/pallet_ros2_smoke_real.log' if args.real_profile else '/tmp/pallet_ros2_smoke.log')
+    if args.m120:
+        log_path = Path('/tmp/pallet_smoke_m120.log')
     with log_path.open('w') as log:
         process = subprocess.Popen(['ros2', 'launch', 'multi_pallet_detection', *launch],
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -68,6 +75,8 @@ def main():
                                ('/pd_ground_filtered_pointcloud', PointCloud2),
                                ('/pd_front_edge_pointcloud', PointCloud2),
                                ('/pd_pallet_rgb_pointcloud', PointCloud2),
+                               ('/pd_pallet_front', PoseArray),
+                               ('/pd_pallet_front_pose', PoseStamped),
                                ('/pd_pallet_pose', PoseStamped),
                                ('/pd_pallet_pose_kalman', PoseWithCovarianceStamped)]:
                 subscriptions.append(node.create_subscription(typ, topic,
@@ -100,8 +109,8 @@ def main():
             future = getter.call_async(GetParameters.Request(names=['min_x_cutoff','min_cluster_size','use_sim_time']))
             wait_for(future.done)
             values = future.result().values
-            assert values[0].double_value == (-1.2 if args.real_profile else -1.05)
-            assert values[1].integer_value == (1200 if args.real_profile else 300)
+            assert values[0].double_value == (-1.2 if args.real_profile or args.m120 else -1.05)
+            assert values[1].integer_value == (1000 if args.m120 else 1200 if args.real_profile else 300)
             assert values[2].bool_value == (not args.scepter)
             set_parameters({'downsample_scale': 0}, expected=False)
             set_parameters({'min_x_cutoff': 9.0}, expected=False)
@@ -124,7 +133,7 @@ def main():
                     padded[:, :3] = points.reshape(-1, 3) * 0.001
                     msg.fields.append(PointField(name='rgb', offset=16, datatype=PointField.FLOAT32, count=1))
                     msg.point_step, msg.row_step = 32, msg.width * 32
-                    msg.data = padded.tobytes()
+                    msg.data = array('B', padded.tobytes())
                 for _ in range(repeat):
                     if clock is not None:
                         clock.publish(Clock(clock=header.stamp))
@@ -143,6 +152,44 @@ def main():
             for topic in ('/pd_filtered_pointcloud', '/pd_ground_filtered_pointcloud'):
                 assert np.isnan(xyz_array(received[topic])).all(), topic
             print('PASS: 480000 points, NaN/zero preservation, exact stamp/frame, no-target path', flush=True)
+
+            if args.m120:
+                front = '/pd_pallet_front'
+                pose_topic = '/pd_pallet_front_pose'
+                rgb = '/pd_pallet_rgb_pointcloud'
+                wait_for(lambda: front in received and received[front].header == header)
+                assert not received[front].poses
+                set_parameters({'active_segment': True}, expected=False)
+                set_parameters({'thres': 1.1}, expected=False)
+                # Optical ray grid with a horizontal floor and a vertical front.
+                v, u = np.indices((600, 800))
+                rx, ry = (u-400)/420., (v-300)/420.
+                floor_z = 0.27 / np.maximum(ry, 0.001)
+                for angle in (0, 10, -10):
+                    a = np.deg2rad(angle)
+                    z = 1.2 / (1.0 + np.tan(a)*rx)
+                    x, y = np.abs(rx*z/np.cos(a)), ry*z
+                    solid = (x<0.6) & (y>=0.13) & (y<0.27) & ((y<0.16) | (x<0.1) | (x>0.4))
+                    depth = np.where(solid, z, np.where(floor_z<=1.7, floor_z, np.nan))
+                    pts = (np.stack([rx*depth, ry*depth, depth], axis=2)*1000).astype(np.float32)
+                    header = publish_frame(pts, front)
+                    assert len(received[front].poses) == 1
+                    wait_for(lambda: all(t in received and received[t].header == header for t in (pose_topic, rgb)))
+                    pose = received[pose_topic].pose
+                    assert pose == received[front].poses[0]
+                    assert np.isfinite(xyz_array(received[rgb])[...,2]).sum() > 250
+                    assert abs(pose.position.x)<0.025 and abs(pose.position.y-0.20)<0.025
+                    assert abs(pose.position.z-1.2)<0.02
+                    q = pose.orientation
+                    measured = np.arctan2(2*(q.x*q.z + q.y*q.w), 1-2*(q.x*q.x + q.y*q.y))
+                    assert abs(measured-a) < np.deg2rad(1)
+                header = publish_frame(zeros, front)
+                assert not received[front].poses and received[pose_topic].header != header
+                wait_for(lambda: received[rgb].header == header)
+                assert np.isnan(xyz_array(received[rgb])).all()
+                assert not topic_errors and '/pd_pallet_pose' not in received
+                print('PASS: M120 floor, segmentation, signed angles, pose stamps and empty on loss', flush=True)
+                return
 
             # Deliberately bad frame must be dropped, without killing subsequent processing.
             malformed = xyz_cloud(zeros.reshape(-1, 3)[:10], Header(frame_id=frame_id))

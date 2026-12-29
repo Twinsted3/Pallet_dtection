@@ -1,0 +1,17 @@
+# Scepter optical frame. Use with profile:=m120. Only these tuning parameters
+# and the display switches affect this mode; the legacy scale search is bypassed.
+pallet_detection:
+  ros__parameters:
+    min_x_cutoff: -1.2
+    max_x_cutoff: 1.2
+    min_y_cutoff: -0.35
+    max_y_cutoff: 1.3
+    min_z_cutoff: 0.2
+    max_z_cutoff: 1.7
+    downsample_scale: 2
+    active_remove_floor: true
+    floor_distance_thresh: 0.02
+    active_segment: false
+    opencv_show: false
+    template_matching_show: true
+    thres: 0.65

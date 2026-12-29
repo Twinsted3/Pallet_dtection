@@ -54,11 +54,16 @@ install(PROGRAMS
   DESTINATION lib/${PROJECT_NAME})
 install(FILES scripts/pallet_panel.html scripts/pointcloud_utils.py DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config template rviz DESTINATION share/${PROJECT_NAME})
+install(FILES M120.md DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
+  add_executable(test_pallet_front test/pallet_front.cpp)
+  add_test(NAME pallet_front COMMAND test_pallet_front)
   add_executable(test_cloud_sampling test/cloud_sampling.cpp)
   add_test(NAME cloud_sampling COMMAND test_cloud_sampling)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(m120_assets test/test_m120_assets.py
+    APPEND_ENV PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/test)
   ament_add_pytest_test(pallet_panel test/test_pallet_panel.py
     APPEND_ENV PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/scripts)
   ament_add_pytest_test(pointcloud_layout test/test_pointcloud_layout.py

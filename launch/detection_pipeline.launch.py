@@ -17,6 +17,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_sim_time', default_value='true', choices=['true', 'false']),
         DeclareLaunchArgument('use_simulation', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('metric_front', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('params_file', default_value=''),
         DeclareLaunchArgument('opencv_show', default_value=''),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
@@ -39,7 +40,7 @@ def generate_launch_description():
                  'original_height': ParameterValue(arg('original_height'), value_type=int)}]),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'pallet_detection.launch.py')),
              launch_arguments=({name: arg(name) for name in
-                 ('use_sim_time', 'use_simulation', 'params_file', 'opencv_show')} | {'input_topic': arg('output_topic')}).items()),
+                 ('use_sim_time', 'use_simulation', 'metric_front', 'params_file', 'opencv_show')} | {'input_topic': arg('output_topic')}).items()),
         Node(package='rviz2', executable='rviz2', output='screen', condition=IfCondition(arg('rviz')),
              arguments=['-d', os.path.join(share, 'rviz', 'pallet_detection.rviz'), '-f', arg('frame_id')],
              parameters=[{'use_sim_time': sim_time}]),

@@ -38,6 +38,7 @@ def setup(context):
         launch_arguments={
             'input_topic': cloud, 'use_sim_time': 'false',
             'use_simulation': 'true' if arg('profile').perform(context) == 'standard' else 'false',
+            'metric_front': 'true' if arg('profile').perform(context) == 'm120' else 'false',
             'params_file': arg('params_file'), 'opencv_show': arg('opencv_show'),
         }.items())
     rviz = Node(package='rviz2', executable='rviz2', output='screen',
@@ -54,8 +55,8 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_ip', default_value='', description='Empty requires exactly one camera'),
         DeclareLaunchArgument('width', default_value='800', description='External flat cloud width'),
         DeclareLaunchArgument('height', default_value='600', description='External flat cloud height'),
-        DeclareLaunchArgument('profile', default_value='standard', choices=['standard', 'real'],
-                              description='Select detection thresholds only. Both profiles use wall time.'),
+        DeclareLaunchArgument('profile', default_value='standard', choices=['standard', 'real', 'm120'],
+                              description='m120 selects metric front-face fitting and dedicated pose topics.'),
         DeclareLaunchArgument('params_file', default_value=''),
         DeclareLaunchArgument('rviz', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('opencv_show', default_value='false', choices=['true', 'false']),

@@ -1,4 +1,6 @@
 #include "cloud_sampling.hpp"
+#include "pallet_front.hpp"
+#include <geometry_msgs/msg/pose_array.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -157,6 +159,10 @@ private:
     double pallet_yaw_angle_;
 
     bool have_pose_ = false;
+    bool metric_front_ = false;
+    std::unique_ptr<front::Model> front_model_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseArray>::SharedPtr front_frames_;
+    rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr front_pose_;
 
 public:
 
@@ -179,7 +185,8 @@ public:
         floor_distance_thresh_ = declare_parameter<double>("floor_distance_thresh", 0.01);
 
         /* Plane segmentation */
-        active_segment_ = declare_parameter<bool>("active_segment", true);
+        metric_front_ = declare_parameter<bool>("metric_front", false, read_only);
+        active_segment_ = declare_parameter<bool>("active_segment", !metric_front_);
         opencv_show_ = declare_parameter<bool>("opencv_show", false);
         min_cluster_size_ = declare_parameter<int>("min_cluster_size", 1000);
         max_cluster_size_ = declare_parameter<int>("max_cluster_size", 1000000);
@@ -197,20 +204,28 @@ public:
         depth_dependent_smoothing_ = declare_parameter<bool>("depth_dependent_smoothing", false);
 
         /* template matching */
-        template_directory_ = declare_parameter<std::string>("template_directory", ament_index_cpp::get_package_share_directory("multi_pallet_detection") + "/template/pallet1cell1cm.png", read_only);
+        template_directory_ = declare_parameter<std::string>("template_directory", ament_index_cpp::get_package_share_directory("multi_pallet_detection") +
+            (metric_front_ ? "/template/pallet_m120_1px_cm.png" : "/template/pallet1cell1cm.png"), read_only);
         match_method_ = declare_parameter<int>("match_method", 0);
         template_matching_show_ = declare_parameter<bool>("template_matching_show", false);
         scale_par_ = declare_parameter<double>("scale_par", 1.0);
         min_scale_ = declare_parameter<double>("min_scale", 0.9);
         max_scale_ = declare_parameter<double>("max_scale", 1.6);
         manual_scale_ = declare_parameter<bool>("manual_scale", false);
-        thres_ = declare_parameter<double>("thres", 1.0);
+        thres_ = declare_parameter<double>("thres", metric_front_ ? 0.65 : 1.0);
         change_thres_ = declare_parameter<double>("change_thres", 0.2);
         scale_change_rate_ = declare_parameter<double>("scale_change_rate_", 0.01);
 
         templ_img_ = cv::imread(template_directory_, cv::IMREAD_GRAYSCALE);
         if (templ_img_.empty()) {
             throw std::runtime_error("Cannot read pallet template: " + template_directory_);
+        }
+
+        if (metric_front_) {
+            front_model_ = std::make_unique<front::Model>(templ_img_.data, templ_img_.cols,
+                                                         templ_img_.rows, int(templ_img_.step[0]));
+            front_frames_ = create_publisher<geometry_msgs::msg::PoseArray>("pd_pallet_front", 1);
+            front_pose_ = create_publisher<geometry_msgs::msg::PoseStamped>("pd_pallet_front_pose", 1);
         }
 
         /* kalman filter */
@@ -220,6 +235,8 @@ public:
         pallet_gt_y_ = declare_parameter<double>("pallet_gt_y", 0.02);
         pallet_gt_yaw_ = declare_parameter<double>("pallet_gt_yaw", 0.02);
 
+        if (metric_front_ && active_segment_)
+            throw std::invalid_argument("m120 requires active_segment=false (legacy region growing)");
         const auto validation = validateParameters({});
         if (!validation.successful) throw std::invalid_argument(validation.reason);
         const auto input_topic = declare_parameter<std::string>(
@@ -251,9 +268,11 @@ public:
         pub_front_edge_pointcloud_ = create_publisher<sensor_msgs::msg::PointCloud2>("pd_front_edge_pointcloud", 1);
         pub_rgb_pointcloud = create_publisher<sensor_msgs::msg::PointCloud2>("pd_pallet_rgb_pointcloud", 1);
 
-        pub_pallet_pose_ = create_publisher<geometry_msgs::msg::PoseStamped>("pd_pallet_pose", 1);
-        pub_pallet_pose_kalman_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("pd_pallet_pose_kalman", 1);
-        pub_pallet_gt_ = create_publisher<geometry_msgs::msg::PoseStamped>("pd_pallet_pose_gt", 1);
+        if (!metric_front_) {
+            pub_pallet_pose_ = create_publisher<geometry_msgs::msg::PoseStamped>("pd_pallet_pose", 1);
+            pub_pallet_pose_kalman_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>("pd_pallet_pose_kalman", 1);
+            pub_pallet_gt_ = create_publisher<geometry_msgs::msg::PoseStamped>("pd_pallet_pose_gt", 1);
+        }
         parameter_validator_ = add_on_set_parameters_callback(
             [this](const std::vector<rclcpp::Parameter> &parameters) {
                 return validateParameters(parameters);
@@ -262,7 +281,9 @@ public:
             [this](const std::vector<rclcpp::Parameter> &parameters) {
                 updateParameters(parameters);
             });
-        RCLCPP_INFO(get_logger(), "Pallet detector ready; input=%s", input_topic.c_str());
+        RCLCPP_INFO(get_logger(), "Pallet detector ready; input=%s mode=%s template=%s",
+            input_topic.c_str(), metric_front_ ? "m120" : (active_segment_ ? "region" : "mask"),
+            template_directory_.c_str());
 
         // Pose in the coordinate of camera, ignore y, then only have the coordinate of x, z, pitch
         init_pose_.x() = 0; init_pose_.y() = 2; init_pose_.z() = M_PI/2;
@@ -277,13 +298,32 @@ public:
         if (cloud_->size() < 3) return;
         pcl::SACSegmentation<pcl::PointXYZ> seg;
         seg.setOptimizeCoefficients(true);
-        seg.setModelType(pcl::SACMODEL_PLANE);
+        if (metric_front_) {
+            // Require a ground normal near optical Y. A dominant front plane
+            // facing the camera must never be removed as the floor.
+            seg.setModelType(pcl::SACMODEL_PERPENDICULAR_PLANE);
+            seg.setAxis(Eigen::Vector3f::UnitY());
+            seg.setEpsAngle(25.0 * M_PI / 180.0);
+        } else {
+            seg.setModelType(pcl::SACMODEL_PLANE);
+        }
         seg.setMethodType(pcl::SAC_RANSAC);
         seg.setDistanceThreshold(floor_distance_thresh_);
         seg.setInputCloud(cloud_);
         pcl::ModelCoefficients coefficients;
         pcl::PointIndices floor;
         seg.segment(floor, coefficients);
+        if (metric_front_) {
+            if (floor.indices.size() < 200 || coefficients.values.size() < 4 ||
+                std::abs(coefficients.values[1]) < std::cos(25.0 * M_PI / 180.0)) return;
+            // Flat patches on the pallet are short along the optical axis.
+            float near_z = std::numeric_limits<float>::infinity(), far_z = 0;
+            for (int i : floor.indices) {
+                near_z = std::min(near_z, cloud_->points[i].z);
+                far_z = std::max(far_z, cloud_->points[i].z);
+            }
+            if (far_z-near_z < 0.30f) return;
+        }
         // Preserve row order and the pixel map even if inliers are unsorted.
         for (int i : floor.indices) pixels_[i] = SIZE_MAX;
         size_t kept = 0;
@@ -548,6 +588,68 @@ public:
         // std::cout << " covariance: " << std::endl << predict_cov << std::endl;
     }
 
+    void processFront(const std_msgs::msg::Header &header, Timing &timing)
+    {
+        front::Timing stages;
+        const auto result = front::detect(cloud_->points, *front_model_, thres_, &stages);
+        timing.segment = stages.segment;
+        timing.match = stages.match;
+        geometry_msgs::msg::PoseArray frame;
+        frame.header = header;
+        if (result.accepted) {
+            geometry_msgs::msg::PoseStamped pose;
+            pose.header = header;
+            pose.pose.position.x = result.center.x;
+            pose.pose.position.y = result.center.y;
+            pose.pose.position.z = result.center.z;
+            // The columns are the pallet basis in the camera optical frame.
+            const auto &u = result.right;
+            const auto &v = result.down;
+            const auto &n = result.normal;
+            tf2::Matrix3x3 rotation(u.x,v.x,n.x, u.y,v.y,n.y, u.z,v.z,n.z);
+            tf2::Quaternion q;
+            rotation.getRotation(q);
+            q.normalize();
+            pose.pose.orientation = tf2::toMsg(q);
+            frame.poses.push_back(pose.pose);
+            front_pose_->publish(pose);
+            RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+                "M120 detected score=%.3f threshold=%.3f center_m=(%.3f,%.3f,%.3f) "
+                "angle_y_deg=%+.2f deck=%.2f min_foot=%.2f max_gap_fill=%.2f",
+                result.score, thres_, result.center.x, result.center.y, result.center.z,
+                result.angle()*180/M_PI, result.deck_fill, result.min_foot, result.max_gap_fill);
+        } else {
+            RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+                "M120 rejected reason=%s score=%.3f threshold=%.3f deck=%.2f min_foot=%.2f max_gap_fill=%.2f",
+                result.reason, result.score, thres_, result.deck_fill, result.min_foot, result.max_gap_fill);
+        }
+        // Empty on a miss. Never publish an old position with the new stamp.
+        front_frames_->publish(frame);
+        if (pub_rgb_pointcloud->get_subscription_count()) {
+            pcl_PointCloudRGB out;
+            initImageCloud(out);
+            for (auto i : result.indices) {
+                auto &q = out.points[pixels_[i]];
+                const auto &p = cloud_->points[i];
+                q.x = p.x; q.y = p.y; q.z = p.z;
+                q.r = result.accepted ? 0 : 255; q.g = result.accepted ? 255 : 140; q.b = 0;
+            }
+            publishCloud(pub_rgb_pointcloud, out, header);
+        }
+        if (opencv_show_ && template_matching_show_ &&
+            (std::getenv("DISPLAY") || std::getenv("WAYLAND_DISPLAY"))) {
+            cv::Mat display(height_, width_, CV_8UC3, cv::Scalar(0,0,0));
+            for (auto pixel : pixels_) display.ptr<cv::Vec3b>()[pixel] = cv::Vec3b(100,100,100);
+            for (auto i : result.indices)
+                display.ptr<cv::Vec3b>()[pixels_[i]] = result.accepted ?
+                    cv::Vec3b(0,255,0) : cv::Vec3b(0,140,255);
+            cv::putText(display, cv::format("%s %.3f", result.reason, result.score),
+                        cv::Point(5,18), cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(255,255,255));
+            cv::imshow("M120 front", display);
+            cv::waitKey(1);
+        }
+    }
+
     void pointCloudCallback(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& msg, Timing &t)
     {
         width_ = height_ = 0;
@@ -589,6 +691,16 @@ public:
         t.floor = ms(start);
         t.remaining = cloud_->size();
         publishOrganized(pub_ground_filtered_pointcloud_, msg->header);
+
+        if (metric_front_) {
+            if (pub_front_edge_pointcloud_->get_subscription_count()) {
+                pcl_PointCloud edge;
+                detection::frontEdge(cloud_->points, pixels_, width_, edge);
+                publishCloud(pub_front_edge_pointcloud_, edge, msg->header);
+            }
+            processFront(msg->header, t);
+            return;
+        }
 
         pcl_PointCloud::Ptr min_z_points(new pcl_PointCloud);
         detection::frontEdge(cloud_->points, pixels_, width_, *min_z_points);
@@ -746,6 +858,8 @@ public:
         result.successful = false;
         try {
             for (const auto &update : updates) {
+                if (metric_front_ && update.get_name() == "active_segment" && update.as_bool())
+                    throw std::invalid_argument("m120 uses metric plane segmentation, not region growing");
                 if (update.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE &&
                     !std::isfinite(update.as_double()))
                     throw std::invalid_argument("Numeric parameters must be finite");
@@ -762,6 +876,8 @@ public:
                 if (!std::isfinite(value(name)) || value(name) <= 0)
                     throw std::invalid_argument(std::string(name) + " must be positive and finite");
             }
+            if (metric_front_ && (value("thres") < 0 || value("thres") > 1))
+                throw std::invalid_argument("m120 thres must be in [0, 1]");
             if (value("min_cluster_size") > value("max_cluster_size") ||
                 value("min_scale") > value("max_scale"))
                 throw std::invalid_argument("Minimum must not exceed maximum");

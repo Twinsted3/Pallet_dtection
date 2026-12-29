@@ -80,7 +80,7 @@ Visualization Manager:
       Durability Policy: Volatile
       History Policy: Keep Last
       Depth: 1
-    Color Transformer: FlatColor
+    Color Transformer: RGB8
     Color: 255; 80; 80
     Position Transformer: XYZ
     Style: Flat Squares
@@ -108,6 +108,17 @@ Visualization Manager:
     Enabled: true
     Topic:
       Value: /pd_pallet_pose
+      Reliability Policy: Reliable
+      Durability Policy: Volatile
+      Depth: 1
+    Shape: Axes
+    Axes Length: 0.3
+    Axes Radius: 0.01
+  - Class: rviz_default_plugins/PoseArray
+    Name: M120Front
+    Enabled: true
+    Topic:
+      Value: /pd_pallet_front
       Reliability Policy: Reliable
       Durability Policy: Volatile
       Depth: 1

@@ -1,0 +1,1 @@
+scp -r "G:\Epan.Softwares\c+++++\Detection_Jazzy_Scepter\Detection\multi_pallet_detection\" root@192.168.10.100:/home/amr/Detection/

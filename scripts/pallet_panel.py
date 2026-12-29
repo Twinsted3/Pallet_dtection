@@ -105,8 +105,11 @@ class Detector:
         for key, value in zip(FIELDS, values):
             typ = self.parameter.Type
             expected = {bool: typ.BOOL, int: typ.INTEGER, float: typ.DOUBLE}[TYPES[key]]
-            if value.type != expected:
-                raise RuntimeError(f'检测器参数缺失或类型不符 · {key}')
+            # ROS 2 Jazzy returns a numeric type ID, not a Parameter.Type enum.
+            if value.type != expected.value:
+                raise RuntimeError(
+                    f'参数 {key} 应为 {expected.name} ({expected.value})，'
+                    f'节点返回类型编号 {value.type}（0 表示未设置）')
             params[key] = getattr(value, expected.name.lower() + '_value')
         if len(params) != len(FIELDS):
             raise RuntimeError('检测器返回的参数不完整')

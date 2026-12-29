@@ -1,13 +1,16 @@
 叉车现场栈板识别（Ubuntu 24.04，ROS 2 Jazzy）
 
+M120 新栈板请先看同目录 M120.md。该档需要显式传入 profile:=m120，使用 /pd_pallet_front。
+下列部署路径及检测话题示例用于旧版对照，不能与 M120.md 中的独立工作空间混用。
+
 一、服务器首次部署
 
-将 Detection_Jazzy_Scepter_panel.tar.gz 上传到 /home/amr。压缩包只包含源码、配置、模板、SDK 和本指令。
+将 Detection_Jazzy_Scepter_m120.tar.gz 上传到 /home/amr。压缩包只包含源码、配置、模板、SDK 和本指令。
 解压后工作空间为 /home/amr/Detection。若已有同名目录，先另行备份以免覆盖文件。
 服务器应已安装 ROS 2 Jazzy、ros-dev-tools 并初始化 rosdep。使用 Bash 新终端。
 
 cd /home/amr
-tar -xzf Detection_Jazzy_Scepter_panel.tar.gz
+tar -xzf Detection_Jazzy_Scepter_m120.tar.gz
 cd /home/amr/Detection
 source /opt/ros/jazzy/setup.bash
 rosdep update --rosdistro jazzy
